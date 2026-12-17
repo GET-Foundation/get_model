@@ -488,6 +488,9 @@ class GETFinetuneMaxNorm(GETFinetune):
 
 @dataclass
 class GETRegionPretrainModelConfig(BaseGETModelConfig):
+    num_regions: int = 900
+    use_sinusoidal_position_encoding: bool = False
+    normalize_targets: bool = False
     region_embed: RegionEmbedConfig = field(default_factory=RegionEmbedConfig)
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     head_mask: dict = field(default_factory=lambda: {
@@ -507,6 +510,15 @@ class GETRegionPretrain(BaseGETModel):
         self.cls_token = nn.Parameter(torch.zeros(1, 1, cfg.embed_dim))
         trunc_normal_(self.mask_token, std=cfg.mask_token.std)
 
+        pos_embed = None
+        if getattr(cfg, "use_sinusoidal_position_encoding", False):
+            positions = torch.arange(cfg.num_regions + 1, dtype=torch.float64)[:, None]
+            channels = torch.arange(cfg.embed_dim)
+            exponent = 2.0 * (channels // 2).double() / cfg.embed_dim
+            angles = positions / (10000.0 ** exponent)
+            pos_embed = torch.where(channels % 2 == 0, angles.sin(), angles.cos()).float()
+        self.register_buffer("pos_embed", pos_embed, persistent=False)
+
         self.apply(self._init_weights)
 
     def get_input(self, batch):
@@ -523,17 +535,25 @@ class GETRegionPretrain(BaseGETModel):
         w = mask.type_as(mask_token)
         x = x * (1 - w) + mask_token * w
         x = torch.cat((cls_tokens, x), dim=1)
+        if self.pos_embed is not None:
+            if N + 1 > self.pos_embed.shape[0]:
+                raise ValueError(f"Expected at most {self.pos_embed.shape[0] - 1} regions, got {N}")
+            x = x + self.pos_embed[:N + 1].to(dtype=x.dtype)
         x, _ = self.encoder(x)
-        x = x[:, 1:][mask.squeeze()].reshape( -1, C)
-        x_masked = self.head_mask(x)
+        x_masked = self.head_mask(x[:, 1:][mask.squeeze(-1)])
         return x_masked, region_motif, mask
 
     def before_loss(self, output, batch):
         x_masked, x_original, loss_mask = output
-        B, _, C = x_original.shape
-        pred = {'masked': x_masked}
-        obs = {'masked': x_original[loss_mask.squeeze()].reshape(-1, C)}
-        return pred, obs
+        if getattr(self.cfg, "normalize_targets", False):
+            with torch.no_grad():
+                x_original = x_original.float()
+                mean = x_original.mean(dim=1, keepdim=True)
+                std = x_original.var(
+                    dim=1, unbiased=x_original.shape[1] > 1, keepdim=True
+                ).sqrt()
+                x_original = (x_original - mean) / (std + 1e-6)
+        return {"masked": x_masked}, {"masked": x_original[loss_mask.squeeze(-1)]}
 
     def generate_dummy_data(self):
         B, R, M = 2, 900, 283
