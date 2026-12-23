@@ -1,5 +1,12 @@
 # GET: General Expression Transformer
 
+AWS Requester Pays update — December 2026. Use your own AWS credentials and replace `--no-sign-request` with `--request-payer requester`. Your account may incur request and data transfer charges.
+
+To list the hg38 interpretation results by cell type, run
+
+`aws s3 ls s3://2023-get-xf2217/get_demo/Interpretation_all_hg38_allembed_v4_natac/ --request-payer requester`
+
+
 A foundation model of transcription across human cell types.
 
 This repository contains the official implementation of the model described in our paper: https://www.nature.com/articles/s41586-024-08391-z.
